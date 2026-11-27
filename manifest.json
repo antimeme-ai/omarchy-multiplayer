@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.antimeme-ai.omarchy-multiplayer",
+  "name": "Multiplayer",
+  "version": "0.7.0",
+  "author": "Antimeme AI",
+  "license": "MIT",
+  "description": "Live multiplayer.tech party status, friends, pending invites, and async inbox indicator for the Omarchy bar via local mp-outpost.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Multiplayer",
+    "description": "Monitor active multiplayer.tech parties, pending friend invites, and async inbox drops from the Omarchy bar.",
+    "category": "AI",
+    "aliases": [
+      "multiplayer",
+      "outpost",
+      "party"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshIntervalSec": 15,
+      "showInboxCount": true,
+      "showBadgeCount": true
+    },
+    "schema": [
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 300,
+        "step": 5,
+        "defaultValue": 15,
+        "description": "How often to poll local mp-outpost daemon status, friends, and unread inbox count."
+      },
+      {
+        "key": "showInboxCount",
+        "type": "boolean",
+        "label": "Poll async inbox count",
+        "defaultValue": true,
+        "description": "Include unread mp-outpost async inbox drops in the bar badge and panel summary."
+      },
+      {
+        "key": "showBadgeCount",
+        "type": "boolean",
+        "label": "Show count badge in bar",
+        "defaultValue": true,
+        "description": "Display active member or pending invite/inbox counts next to the bar icon."
+      }
+    ]
+  }
+}
