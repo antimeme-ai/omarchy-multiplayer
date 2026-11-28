@@ -156,7 +156,7 @@ function parseFriends(rawText) {
     friends.push({
       accountId: typeof f.account_id === "number" ? f.account_id : 0,
       handle: handle,
-      state: sanitizeSingleLine(f.state || "accepted", 24),
+      state: sanitizeSingleLine(f.state || "friend", 24),
       presence: sanitizeSingleLine(f.presence || "offline", 24),
       client: sanitizeSingleLine(f.client || "", 32),
       partyRoomCode: normalizeRoomCode(f.party_room_code),

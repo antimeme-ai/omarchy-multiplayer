@@ -293,7 +293,11 @@ Panel {
                 title: "@" + modelData.handle
                 subtitle: modelData.presence === "in_party"
                   ? (modelData.joinable ? "In party · Click to join" : "In party")
-                  : (modelData.state === "pending_in" ? "Incoming friend request" : modelData.presence)
+                  : ((modelData.state === "incoming_request" || modelData.state === "pending_in")
+                      ? "Incoming friend request"
+                      : ((modelData.state === "outgoing_request" || modelData.state === "pending_out")
+                          ? "Outgoing friend request"
+                          : modelData.presence))
                 accent: modelData.presence === "in_party" && modelData.joinable
                 onTriggered: {
                   if (root.hostWidget && modelData.presence === "in_party" && modelData.joinable) {

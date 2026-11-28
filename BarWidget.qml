@@ -164,7 +164,7 @@ BarWidget {
   function launchChat(targetArg) {
     var args = ["omarchy-launch-tui", "mp-outpost", "chat"]
     var cleaned = Model.sanitizeSingleLine(targetArg || "", 64)
-    if (cleaned !== "" && /^[A-Za-z0-9@._-]+$/.test(cleaned)) {
+    if (cleaned !== "" && !/^-/.test(cleaned) && /^[A-Za-z0-9@._-]+$/.test(cleaned)) {
       args.push(cleaned)
     }
     Quickshell.execDetached(args)
@@ -191,14 +191,22 @@ BarWidget {
   function joinInvite(partyId, roomCode) {
     var pid = Model.normalizePartyId(partyId)
     var code = Model.normalizeRoomCode(roomCode)
-    var args = ["omarchy-launch-tui", "mp-outpost", "join"]
-    if (pid > 0) {
-      args.push(String(pid))
-    } else if (code !== "") {
-      args.push(code)
+    if (code !== "") {
+      // `mp-outpost chat <code>` joins and stays open in interactive party chat.
+      Quickshell.execDetached(["omarchy-launch-tui", "mp-outpost", "chat", code])
+      root.close()
+      return
     }
-    Quickshell.execDetached(args)
-    root.close()
+    if (joinProc.running) return
+    root.actionError = ""
+    joinProc.targetPartyId = pid
+    joinProc.sawExited = false
+    joinProc.errText = ""
+    joinProc.command = pid > 0
+      ? ["mp-outpost", "--json", "join", String(pid)]
+      : ["mp-outpost", "--json", "join"]
+    joinProc.running = true
+    root.injectPanel()
   }
 
   function leaveParty() {
@@ -227,26 +235,18 @@ BarWidget {
     id: statusProc
     property int runGen: 0
     property bool sawExited: false
+    property int exitCode: 0
+    property bool outDone: false
+    property bool errDone: false
     property string outText: ""
     property string errText: ""
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: statusProc.outText = text }
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: statusProc.errText = text }
-    onRunningChanged: {
-      // Quickshell FailedToStart (e.g. missing binary) flips running -> false without emitting exited.
-      if (!running && !sawExited) {
-        statusDeadlineTimer.stop()
-        if (runGen === root.refreshGeneration) {
-          root.clearStateWithError("missing", "mp-outpost not installed")
-        }
-      }
-    }
-    onExited: function(code) {
-      sawExited = true
+    function maybeFinalize() {
+      if (!sawExited || !outDone || !errDone) return
       statusDeadlineTimer.stop()
       if (runGen !== root.refreshGeneration) return
       root.loading = false
-      if (code === 0) {
-        var parsed = Model.parseStatus(statusProc.outText)
+      if (exitCode === 0) {
+        var parsed = Model.parseStatus(outText)
         if (parsed) {
           root.statusData = parsed
           root.errorKind = ""
@@ -256,12 +256,36 @@ BarWidget {
           root.clearStateWithError("error", "Unrecognized status payload from mp-outpost")
         }
       } else {
-        var classified = Model.classifyOutpostError(code, statusProc.errText)
+        var classified = Model.classifyOutpostError(exitCode, errText)
         root.clearStateWithError(classified.kind, classified.message)
       }
-      statusProc.outText = ""
-      statusProc.errText = ""
+      outText = ""
+      errText = ""
       root.injectPanel()
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { statusProc.outText = text; statusProc.outDone = true; statusProc.maybeFinalize() }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { statusProc.errText = text; statusProc.errDone = true; statusProc.maybeFinalize() }
+    }
+    onRunningChanged: {
+      if (running) {
+        outDone = false
+        errDone = false
+      } else if (!sawExited) {
+        statusDeadlineTimer.stop()
+        if (runGen === root.refreshGeneration) {
+          root.clearStateWithError("missing", "mp-outpost not installed")
+        }
+      }
+    }
+    onExited: function(code) {
+      exitCode = code
+      sawExited = true
+      maybeFinalize()
     }
   }
 
@@ -269,20 +293,32 @@ BarWidget {
     id: partyListProc
     property int runGen: 0
     property bool sawExited: false
+    property int exitCode: 0
+    property bool outDone: false
     property string outText: ""
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: partyListProc.outText = text }
+    function maybeFinalize() {
+      if (!sawExited || !outDone) return
+      if (runGen !== root.refreshGeneration) return
+      root.parties = exitCode === 0 ? Model.parsePartyList(outText) : []
+      outText = ""
+      root.injectPanel()
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { partyListProc.outText = text; partyListProc.outDone = true; partyListProc.maybeFinalize() }
+    }
     onRunningChanged: {
-      if (!running && !sawExited && runGen === root.refreshGeneration) {
+      if (running) {
+        outDone = false
+      } else if (!sawExited && runGen === root.refreshGeneration) {
         root.parties = []
         root.injectPanel()
       }
     }
     onExited: function(code) {
+      exitCode = code
       sawExited = true
-      if (runGen !== root.refreshGeneration) return
-      root.parties = code === 0 ? Model.parsePartyList(partyListProc.outText) : []
-      partyListProc.outText = ""
-      root.injectPanel()
+      maybeFinalize()
     }
   }
 
@@ -290,28 +326,40 @@ BarWidget {
     id: friendsProc
     property int runGen: 0
     property bool sawExited: false
+    property int exitCode: 0
+    property bool outDone: false
     property string outText: ""
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: friendsProc.outText = text }
-    onRunningChanged: {
-      if (!running && !sawExited && runGen === root.refreshGeneration) {
-        root.friends = []
-        root.pendingInvites = []
-        root.injectPanel()
-      }
-    }
-    onExited: function(code) {
-      sawExited = true
+    function maybeFinalize() {
+      if (!sawExited || !outDone) return
       if (runGen !== root.refreshGeneration) return
-      if (code === 0) {
-        var parsed = Model.parseFriends(friendsProc.outText)
+      if (exitCode === 0) {
+        var parsed = Model.parseFriends(outText)
         root.friends = parsed.friends
         root.pendingInvites = parsed.pendingInvites
       } else {
         root.friends = []
         root.pendingInvites = []
       }
-      friendsProc.outText = ""
+      outText = ""
       root.injectPanel()
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { friendsProc.outText = text; friendsProc.outDone = true; friendsProc.maybeFinalize() }
+    }
+    onRunningChanged: {
+      if (running) {
+        outDone = false
+      } else if (!sawExited && runGen === root.refreshGeneration) {
+        root.friends = []
+        root.pendingInvites = []
+        root.injectPanel()
+      }
+    }
+    onExited: function(code) {
+      exitCode = code
+      sawExited = true
+      maybeFinalize()
     }
   }
 
@@ -319,51 +367,118 @@ BarWidget {
     id: inboxProc
     property int runGen: 0
     property bool sawExited: false
+    property int exitCode: 0
+    property bool outDone: false
     property string outText: ""
-    stdout: StdioCollector { waitForEnd: true; onStreamFinished: inboxProc.outText = text }
-    onRunningChanged: {
-      if (!running && !sawExited && runGen === root.refreshGeneration) {
-        root.inboxDrops = []
-        root.skippedInboxCount = 0
-        root.injectPanel()
-      }
-    }
-    onExited: function(code) {
-      sawExited = true
+    function maybeFinalize() {
+      if (!sawExited || !outDone) return
       if (runGen !== root.refreshGeneration || !root.showInboxCount) return
-      if (code === 0) {
-        var parsed = Model.parseInbox(inboxProc.outText)
+      if (exitCode === 0) {
+        var parsed = Model.parseInbox(outText)
         root.inboxDrops = parsed.drops
         root.skippedInboxCount = parsed.skippedCount
       } else {
         root.inboxDrops = []
         root.skippedInboxCount = 0
       }
-      inboxProc.outText = ""
+      outText = ""
       root.injectPanel()
+    }
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { inboxProc.outText = text; inboxProc.outDone = true; inboxProc.maybeFinalize() }
+    }
+    onRunningChanged: {
+      if (running) {
+        outDone = false
+      } else if (!sawExited && runGen === root.refreshGeneration) {
+        root.inboxDrops = []
+        root.skippedInboxCount = 0
+        root.injectPanel()
+      }
+    }
+    onExited: function(code) {
+      exitCode = code
+      sawExited = true
+      maybeFinalize()
+    }
+  }
+
+  Process {
+    id: joinProc
+    property int targetPartyId: 0
+    property bool sawExited: false
+    property int exitCode: 0
+    property bool errDone: false
+    property string errText: ""
+    function maybeFinalize() {
+      if (!sawExited || !errDone) return
+      if (exitCode !== 0) {
+        root.actionError = Model.sanitizeSingleLine(errText || "mp-outpost join failed", 120)
+        errText = ""
+        root.injectPanel()
+      } else {
+        root.actionError = ""
+        errText = ""
+        var chatArgs = targetPartyId > 0
+          ? ["omarchy-launch-tui", "mp-outpost", "chat", "--party", String(targetPartyId)]
+          : ["omarchy-launch-tui", "mp-outpost", "chat"]
+        Quickshell.execDetached(chatArgs)
+        root.close()
+        root.refresh()
+      }
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { joinProc.errText = text; joinProc.errDone = true; joinProc.maybeFinalize() }
+    }
+    onRunningChanged: {
+      if (running) {
+        errDone = false
+      } else if (!sawExited) {
+        root.actionError = "Failed to launch mp-outpost join"
+        root.injectPanel()
+      }
+    }
+    onExited: function(code) {
+      exitCode = code
+      sawExited = true
+      maybeFinalize()
     }
   }
 
   Process {
     id: leaveProc
     property bool sawExited: false
+    property int exitCode: 0
+    property bool errDone: false
     property string errText: ""
-    stderr: StdioCollector { waitForEnd: true; onStreamFinished: leaveProc.errText = text }
+    function maybeFinalize() {
+      if (!sawExited || !errDone) return
+      if (exitCode !== 0) {
+        root.actionError = Model.sanitizeSingleLine(errText || "mp-outpost leave failed", 120)
+      } else {
+        root.actionError = ""
+      }
+      errText = ""
+      root.refresh()
+    }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: { leaveProc.errText = text; leaveProc.errDone = true; leaveProc.maybeFinalize() }
+    }
     onRunningChanged: {
-      if (!running && !sawExited) {
+      if (running) {
+        errDone = false
+      } else if (!sawExited) {
         root.actionError = "Failed to launch mp-outpost leave"
         root.injectPanel()
       }
     }
     onExited: function(code) {
+      exitCode = code
       sawExited = true
-      if (code !== 0) {
-        root.actionError = Model.sanitizeSingleLine(leaveProc.errText || "mp-outpost leave failed", 120)
-      } else {
-        root.actionError = ""
-      }
-      leaveProc.errText = ""
-      root.refresh()
+      maybeFinalize()
     }
   }
 
